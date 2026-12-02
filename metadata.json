@@ -1,0 +1,6 @@
+{
+  "name": "CareerOS – From Career Confusion to Career Clarity",
+  "description": "An AI-powered personal career guidance platform for college and final-year students to discover careers, analyze skill gaps, build roadmaps, and launch projects.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
