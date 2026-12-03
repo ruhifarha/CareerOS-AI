@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
@@ -7,15 +8,22 @@ interface FirebaseConfigFile {
   projectId?: string;
 }
 
+const require = createRequire(import.meta.url);
+
 function getFirebaseProjectId(): string | null {
-  const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-  if (!fs.existsSync(configPath)) {
-    return null;
+  if (process.env.FIREBASE_PROJECT_ID && process.env.FIREBASE_PROJECT_ID.trim().length > 0) {
+    return process.env.FIREBASE_PROJECT_ID.trim();
   }
+  const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
   try {
-    const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8')) as FirebaseConfigFile;
+    let parsed: FirebaseConfigFile | null = null;
+    if (fs.existsSync(configPath)) {
+      parsed = JSON.parse(fs.readFileSync(configPath, 'utf8')) as FirebaseConfigFile;
+    } else {
+      parsed = require('../firebase-applet-config.json') as FirebaseConfigFile;
+    }
     if (
-      parsed.projectId &&
+      parsed?.projectId &&
       parsed.projectId !== 'remixed-project-id' &&
       parsed.projectId.trim().length > 0
     ) {

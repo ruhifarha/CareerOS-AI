@@ -11,6 +11,8 @@ import {
 } from 'firebase/auth';
 import { Loader2 } from 'lucide-react';
 import { auth, googleProvider } from './lib/firebase.ts';
+import { parsePageFromPath, syncUrlToPage } from './lib/routes.ts';
+import { createDemoWorkspace, SAMPLE_OPPORTUNITIES } from './data/demoData.ts';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { AuthModal } from './components/AuthModal.tsx';
 import { LandingPage } from './components/LandingPage.tsx';
@@ -88,10 +90,64 @@ function formatFirebaseAuthError(err: unknown): string {
       return 'Password must be at least 6 characters.';
     case 'auth/operation-not-allowed':
       return 'Email/Password sign-in is not enabled in the Firebase Console yet. Use Continue with Google, or enable Email/Password under Authentication > Sign-in method.';
+    case 'auth/unauthorized-domain':
+      return 'This deployment domain is not yet authorized in Firebase Authentication > Settings > Authorized domains. You can continue using Email/Password or the Demo Workspace.';
     case 'auth/popup-closed-by-user':
       return 'Google Sign-In popup was closed before completing.';
     default:
       return err instanceof Error ? err.message : 'Authentication failed.';
+  }
+}
+
+const DEMO_STORAGE_KEY = 'careeros_demo_workspace_v1';
+const DEMO_OPPS_KEY = 'careeros_demo_opps_v1';
+
+function readStoredDemoWorkspace(): StudentWorkspace | null {
+  try {
+    const raw = window.localStorage.getItem(DEMO_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StudentWorkspace;
+    if (parsed && parsed.profile && parsed.profile.isDemo) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function readStoredDemoOpportunities(): Opportunity[] | null {
+  try {
+    const raw = window.localStorage.getItem(DEMO_OPPS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Opportunity[];
+    return Array.isArray(parsed) && parsed.length > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredDemoWorkspace(ws: StudentWorkspace | null): void {
+  try {
+    if (!ws) {
+      window.localStorage.removeItem(DEMO_STORAGE_KEY);
+    } else if (ws.profile.isDemo) {
+      window.localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(ws));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function writeStoredDemoOpportunities(opps: Opportunity[] | null): void {
+  try {
+    if (!opps) {
+      window.localStorage.removeItem(DEMO_OPPS_KEY);
+    } else {
+      window.localStorage.setItem(DEMO_OPPS_KEY, JSON.stringify(opps));
+    }
+  } catch {
+    // Ignore storage quota errors
   }
 }
 
@@ -101,13 +157,77 @@ function CareerOSApp() {
   const [session, setSession] = useState<AuthSession | null>(null);
   const [workspace, setWorkspace] = useState<StudentWorkspace | null>(null);
   const [opportunities, setOpportunities] = useState<Opportunity[]>([]);
-  const [activePage, setActivePage] = useState<AppPage>('landing');
+  const [activePage, setActivePage] = useState<AppPage>(() =>
+    typeof window !== 'undefined' ? parsePageFromPath(window.location.pathname) : 'landing'
+  );
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<'register' | 'login'>('register');
   const [loadingWorkspace, setLoadingWorkspace] = useState(false);
   const [globalError, setGlobalError] = useState<string | null>(null);
 
   const pendingRegMetaRef = useRef<RegistrationMeta | undefined>(undefined);
+  const authActionPendingRef = useRef(false);
+  const activePageRef = useRef<AppPage>(activePage);
+  const sessionRef = useRef<AuthSession | null>(session);
+  const workspaceRef = useRef<StudentWorkspace | null>(workspace);
+
+  activePageRef.current = activePage;
+  sessionRef.current = session;
+  workspaceRef.current = workspace;
+
+  function navigateTo(page: AppPage, replace = false) {
+    activePageRef.current = page;
+    setActivePage(page);
+    syncUrlToPage(page, replace);
+    if (typeof window !== 'undefined') {
+      window.scrollTo(0, 0);
+    }
+  }
+
+  useEffect(() => {
+    if (session?.isDemo && workspace) {
+      writeStoredDemoWorkspace(workspace);
+    }
+  }, [session?.isDemo, workspace]);
+
+  useEffect(() => {
+    if (session?.isDemo && opportunities.length > 0) {
+      writeStoredDemoOpportunities(opportunities);
+    }
+  }, [session?.isDemo, opportunities]);
+
+  async function bootstrapDemoWorkspace(
+    initialTab: AppPage = 'dashboard',
+    replaceUrl = false
+  ): Promise<void> {
+    setGlobalError(null);
+    let demoSession: AuthSession;
+    let demoWorkspace: StudentWorkspace;
+    let demoOpportunities: Opportunity[];
+
+    try {
+      const res = await startDemoSession();
+      demoSession = res.session;
+      demoWorkspace = readStoredDemoWorkspace() ?? res.workspace;
+      demoOpportunities = readStoredDemoOpportunities() ?? res.opportunities;
+    } catch {
+      // Fallback for offline/static preview environments if backend is unreachable
+      demoWorkspace = readStoredDemoWorkspace() ?? createDemoWorkspace();
+      demoOpportunities = readStoredDemoOpportunities() ?? SAMPLE_OPPORTUNITIES;
+      demoSession = {
+        token: '',
+        userId: demoWorkspace.profile.id,
+        email: demoWorkspace.profile.email,
+        name: demoWorkspace.profile.name,
+        isDemo: true,
+      };
+    }
+
+    setSession(demoSession);
+    setWorkspace(demoWorkspace);
+    setOpportunities(demoOpportunities);
+    navigateTo(initialTab === 'landing' ? 'dashboard' : initialTab, replaceUrl);
+  }
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
@@ -118,7 +238,9 @@ function CareerOSApp() {
         try {
           const idToken = await user.getIdToken();
           const meta = pendingRegMetaRef.current;
+          const triggeredAuthModal = authActionPendingRef.current;
           pendingRegMetaRef.current = undefined;
+          authActionPendingRef.current = false;
           const loaded = await loadOrCreateStudentWorkspace(user, meta);
           setSession({
             token: idToken,
@@ -129,7 +251,11 @@ function CareerOSApp() {
           });
           setWorkspace(loaded.workspace);
           setOpportunities(loaded.opportunities);
-          setActivePage((prev) => (meta ? 'profile' : prev === 'landing' ? 'dashboard' : prev));
+          if (meta) {
+            navigateTo('profile', true);
+          } else if (triggeredAuthModal && activePageRef.current === 'landing') {
+            navigateTo('dashboard', true);
+          }
         } catch (err) {
           setGlobalError(
             err instanceof Error ? err.message : 'Failed to load student workspace from Firestore.'
@@ -139,11 +265,40 @@ function CareerOSApp() {
           setAuthReady(true);
         }
       } else {
+        const requestedPage = activePageRef.current;
+        if (requestedPage !== 'landing' && (!sessionRef.current || !workspaceRef.current)) {
+          setLoadingWorkspace(true);
+          try {
+            await bootstrapDemoWorkspace(requestedPage, true);
+          } finally {
+            setLoadingWorkspace(false);
+          }
+        }
         setAuthReady(true);
       }
     });
 
     return () => unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    function handlePopState() {
+      const nextPage = parsePageFromPath(window.location.pathname);
+      if (nextPage === 'landing') {
+        activePageRef.current = 'landing';
+        setActivePage('landing');
+        return;
+      }
+      if (sessionRef.current && workspaceRef.current) {
+        activePageRef.current = nextPage;
+        setActivePage(nextPage);
+      } else {
+        void bootstrapDemoWorkspace(nextPage, true);
+      }
+    }
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
   async function getActiveToken(): Promise<string> {
@@ -153,6 +308,11 @@ function CareerOSApp() {
     if (session?.token) {
       return session.token;
     }
+    if (session?.isDemo) {
+      const refreshed = await startDemoSession();
+      setSession(refreshed.session);
+      return refreshed.session.token;
+    }
     throw new Error('No active session.');
   }
 
@@ -161,18 +321,29 @@ function CareerOSApp() {
     if (firebaseUser) {
       await signOut(auth);
     }
-    const res = await startDemoSession();
-    setSession(res.session);
-    setWorkspace(res.workspace);
-    setOpportunities(res.opportunities);
-    setActivePage(initialTab);
+    await bootstrapDemoWorkspace(initialTab);
+  }
+
+  async function handleGetStarted() {
+    setGlobalError(null);
+    if (firebaseUser && session && workspace) {
+      navigateTo('dashboard');
+      return;
+    }
+    if (!firebaseUser && session?.isDemo && workspace) {
+      navigateTo('dashboard');
+      return;
+    }
+    await bootstrapDemoWorkspace('dashboard');
   }
 
   async function handleGoogleSignIn() {
     setGlobalError(null);
+    authActionPendingRef.current = true;
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
+      authActionPendingRef.current = false;
       throw new Error(formatFirebaseAuthError(err));
     }
   }
@@ -187,6 +358,7 @@ function CareerOSApp() {
     year: string;
   }) {
     setGlobalError(null);
+    authActionPendingRef.current = true;
     pendingRegMetaRef.current = {
       name: payload.name,
       college: payload.college,
@@ -198,6 +370,7 @@ function CareerOSApp() {
       const cred = await createUserWithEmailAndPassword(auth, payload.email.trim(), payload.password);
       await updateProfile(cred.user, { displayName: payload.name.trim() });
     } catch (err) {
+      authActionPendingRef.current = false;
       pendingRegMetaRef.current = undefined;
       throw new Error(formatFirebaseAuthError(err));
     }
@@ -205,35 +378,56 @@ function CareerOSApp() {
 
   async function handleLogin(payload: { email: string; password: string }) {
     setGlobalError(null);
+    authActionPendingRef.current = true;
     try {
       await signInWithEmailAndPassword(auth, payload.email.trim(), payload.password);
     } catch (err) {
+      authActionPendingRef.current = false;
       throw new Error(formatFirebaseAuthError(err));
     }
   }
 
   async function handleLogout() {
-    if (firebaseUser) {
-      await signOut(auth);
-    }
+    navigateTo('landing');
     setSession(null);
     setWorkspace(null);
     setOpportunities([]);
-    setActivePage('landing');
+    if (firebaseUser) {
+      await signOut(auth);
+    }
   }
 
   async function handleResetDemo() {
     if (!session?.isDemo) return;
     setGlobalError(null);
-    const res = await resetDemoWorkspace(session.token);
-    setWorkspace(res.workspace);
+    writeStoredDemoWorkspace(null);
+    writeStoredDemoOpportunities(null);
+    try {
+      const token = await getActiveToken();
+      const res = await resetDemoWorkspace(token);
+      setWorkspace(res.workspace);
+    } catch {
+      setWorkspace(createDemoWorkspace());
+      setOpportunities(SAMPLE_OPPORTUNITIES);
+    }
   }
 
   async function handleSaveProfile(profile: StudentProfile) {
     if (!session || !workspace) return;
     if (session.isDemo) {
-      const res = await saveDemoProfile(session.token, profile);
-      setWorkspace(res.workspace);
+      const optimistic: StudentWorkspace = {
+        ...workspace,
+        profile: { ...profile, updatedAt: new Date().toISOString() },
+      };
+      setWorkspace(optimistic);
+      if (session.token) {
+        try {
+          const res = await saveDemoProfile(session.token, profile);
+          setWorkspace(res.workspace);
+        } catch {
+          // Keep optimistic local demo state if serverless store reset
+        }
+      }
       return;
     }
     await saveProfileToFirestore(session.userId, profile);
@@ -244,19 +438,25 @@ function CareerOSApp() {
     if (!session || !workspace) return;
     const token = await getActiveToken();
     const res = await runCareerDiscoveryAI(token, answers, workspace.profile);
-    if (session.isDemo && res.workspace) {
-      setWorkspace(res.workspace);
+    const recommendations = res.recommendations ?? res.workspace?.recommendations ?? [];
+    const nextCareer = workspace.selectedCareer || recommendations[0]?.title || '';
+    if (session.isDemo) {
+      setWorkspace({
+        ...workspace,
+        assessmentAnswers: answers,
+        recommendations,
+        selectedCareer: nextCareer,
+      });
       return;
     }
-    const nextCareer = workspace.selectedCareer || res.recommendations[0]?.title || '';
-    await saveAssessmentToFirestore(session.userId, answers, res.recommendations);
+    await saveAssessmentToFirestore(session.userId, answers, recommendations);
     if (!workspace.selectedCareer && nextCareer) {
       await saveSelectedCareerToFirestore(session.userId, nextCareer);
     }
     setWorkspace({
       ...workspace,
       assessmentAnswers: answers,
-      recommendations: res.recommendations,
+      recommendations,
       selectedCareer: nextCareer,
     });
   }
@@ -266,19 +466,19 @@ function CareerOSApp() {
     const token = await getActiveToken();
 
     if (session.isDemo) {
-      const selectedRes = await selectDemoTargetCareer(token, careerTitle);
-      setWorkspace(selectedRes.workspace);
-      setActivePage('roadmap');
-      if (
-        !selectedRes.workspace.roadmap ||
-        selectedRes.workspace.roadmap.careerTitle !== careerTitle
-      ) {
-        const roadmapRes = await generateRoadmapAI(
-          token,
-          careerTitle,
-          selectedRes.workspace.profile
-        );
-        if (roadmapRes.workspace) setWorkspace(roadmapRes.workspace);
+      const optimisticWs = { ...workspace, selectedCareer: careerTitle };
+      setWorkspace(optimisticWs);
+      navigateTo('roadmap');
+      if (token) {
+        try {
+          await selectDemoTargetCareer(token, careerTitle);
+        } catch {
+          // Keep local demo selection
+        }
+      }
+      if (!workspace.roadmap || workspace.roadmap.careerTitle !== careerTitle) {
+        const roadmapRes = await generateRoadmapAI(token, careerTitle, workspace.profile);
+        setWorkspace({ ...optimisticWs, roadmap: roadmapRes.roadmap });
       }
       return;
     }
@@ -286,7 +486,7 @@ function CareerOSApp() {
     await saveSelectedCareerToFirestore(session.userId, careerTitle);
     const updatedWs = { ...workspace, selectedCareer: careerTitle };
     setWorkspace(updatedWs);
-    setActivePage('roadmap');
+    navigateTo('roadmap');
 
     if (!workspace.roadmap || workspace.roadmap.careerTitle !== careerTitle) {
       const roadmapRes = await generateRoadmapAI(token, careerTitle, workspace.profile);
@@ -299,8 +499,8 @@ function CareerOSApp() {
     if (!session || !workspace) return;
     const token = await getActiveToken();
     const res = await generateRoadmapAI(token, careerTitle, workspace.profile);
-    if (session.isDemo && res.workspace) {
-      setWorkspace(res.workspace);
+    if (session.isDemo) {
+      setWorkspace({ ...workspace, selectedCareer: careerTitle, roadmap: res.roadmap });
       return;
     }
     await saveSelectedCareerToFirestore(session.userId, careerTitle);
@@ -322,8 +522,9 @@ function CareerOSApp() {
     setWorkspace({ ...workspace, roadmap: updatedRoadmap });
     try {
       if (session.isDemo) {
-        const res = await saveDemoRoadmapProgress(session.token, updatedRoadmap);
-        setWorkspace(res.workspace);
+        if (session.token) {
+          await saveDemoRoadmapProgress(session.token, updatedRoadmap).catch(() => {});
+        }
       } else {
         await saveRoadmapToFirestore(session.userId, updatedRoadmap);
       }
@@ -336,8 +537,8 @@ function CareerOSApp() {
     if (!session || !workspace) return;
     const token = await getActiveToken();
     const res = await analyzeSkillGapAI(token, careerTitle, workspace.profile);
-    if (session.isDemo && res.workspace) {
-      setWorkspace(res.workspace);
+    if (session.isDemo) {
+      setWorkspace({ ...workspace, selectedCareer: careerTitle, skillGap: res.skillGap });
       return;
     }
     await saveSkillGapToFirestore(session.userId, res.skillGap, workspace.profile);
@@ -353,8 +554,8 @@ function CareerOSApp() {
       workspace.profile,
       workspace.skillGap
     );
-    if (session.isDemo && res.workspace) {
-      setWorkspace(res.workspace);
+    if (session.isDemo) {
+      setWorkspace({ ...workspace, selectedCareer: careerTitle, learningPlan: res.learningPlan });
       return;
     }
     await saveLearningPlanToFirestore(session.userId, res.learningPlan);
@@ -366,8 +567,9 @@ function CareerOSApp() {
     setWorkspace({ ...workspace, learningPlan: updatedPlan });
     try {
       if (session.isDemo) {
-        const res = await saveDemoLearningProgress(session.token, updatedPlan);
-        setWorkspace(res.workspace);
+        if (session.token) {
+          await saveDemoLearningProgress(session.token, updatedPlan).catch(() => {});
+        }
       } else {
         await saveLearningPlanToFirestore(session.userId, updatedPlan);
       }
@@ -396,8 +598,8 @@ function CareerOSApp() {
       workspace.profile,
       workspace.skillGap
     );
-    if (session.isDemo && res.workspace) {
-      setWorkspace(res.workspace);
+    if (session.isDemo) {
+      setWorkspace({ ...workspace, selectedCareer: careerTitle, projects: res.projects });
       return;
     }
     await saveProjectPlanToFirestore(session.userId, res.projects, careerTitle);
@@ -409,8 +611,9 @@ function CareerOSApp() {
     setWorkspace({ ...workspace, projects: updatedProjects });
     try {
       if (session.isDemo) {
-        const res = await saveDemoProjectsProgress(session.token, updatedProjects);
-        setWorkspace(res.workspace);
+        if (session.token) {
+          await saveDemoProjectsProgress(session.token, updatedProjects).catch(() => {});
+        }
       } else {
         await saveProjectPlanToFirestore(
           session.userId,
@@ -432,11 +635,6 @@ function CareerOSApp() {
     applicationUrl: string;
   }) {
     if (!session) return;
-    if (session.isDemo) {
-      const res = await createDemoVerifiedOpportunity(session.token, payload);
-      setOpportunities(res.opportunities);
-      return;
-    }
     const newOpp: Opportunity = {
       id: `opp-${crypto.randomUUID()}`,
       title: payload.title.trim(),
@@ -449,6 +647,13 @@ function CareerOSApp() {
       saved: true,
       addedBy: session.name,
     };
+    if (session.isDemo) {
+      setOpportunities((prev) => [newOpp, ...prev]);
+      if (session.token) {
+        await createDemoVerifiedOpportunity(session.token, payload).catch(() => {});
+      }
+      return;
+    }
     await addOpportunityToFirestore(session.userId, newOpp);
     setOpportunities((prev) => [newOpp, ...prev]);
   }
@@ -456,8 +661,12 @@ function CareerOSApp() {
   async function handleToggleSaveOpportunity(id: string) {
     if (!session) return;
     if (session.isDemo) {
-      const res = await toggleDemoSavedOpportunity(session.token, id);
-      setOpportunities(res.opportunities);
+      setOpportunities((prev) =>
+        prev.map((o) => (o.id === id ? { ...o, saved: !o.saved } : o))
+      );
+      if (session.token) {
+        await toggleDemoSavedOpportunity(session.token, id).catch(() => {});
+      }
       return;
     }
     const target = opportunities.find((o) => o.id === id);
@@ -471,8 +680,10 @@ function CareerOSApp() {
   async function handleDeleteOpportunity(id: string) {
     if (!session) return;
     if (session.isDemo) {
-      const res = await removeDemoOpportunity(session.token, id);
-      setOpportunities(res.opportunities);
+      setOpportunities((prev) => prev.filter((o) => o.id !== id));
+      if (session.token) {
+        await removeDemoOpportunity(session.token, id).catch(() => {});
+      }
       return;
     }
     await deleteOpportunityFromFirestore(session.userId, id);
@@ -482,8 +693,16 @@ function CareerOSApp() {
   async function handleUpsertApplication(application: ApplicationRecord) {
     if (!session || !workspace) return;
     if (session.isDemo) {
-      const res = await saveDemoApplication(session.token, application);
-      setWorkspace(res.workspace);
+      setWorkspace((prev) => {
+        if (!prev) return prev;
+        const filtered = prev.applications.filter(
+          (a) => a.opportunityId !== application.opportunityId
+        );
+        return { ...prev, applications: [application, ...filtered] };
+      });
+      if (session.token) {
+        await saveDemoApplication(session.token, application).catch(() => {});
+      }
       return;
     }
     await upsertApplicationInFirestore(session.userId, application);
@@ -499,8 +718,17 @@ function CareerOSApp() {
   async function handleDeleteApplication(opportunityId: string) {
     if (!session || !workspace) return;
     if (session.isDemo) {
-      const res = await removeDemoApplication(session.token, opportunityId);
-      setWorkspace(res.workspace);
+      setWorkspace((prev) =>
+        prev
+          ? {
+              ...prev,
+              applications: prev.applications.filter((a) => a.opportunityId !== opportunityId),
+            }
+          : prev
+      );
+      if (session.token) {
+        await removeDemoApplication(session.token, opportunityId).catch(() => {});
+      }
       return;
     }
     await deleteApplicationFromFirestore(session.userId, opportunityId);
@@ -518,8 +746,11 @@ function CareerOSApp() {
     if (!session || !workspace) return;
     const token = await getActiveToken();
     const res = await sendAgentMessageAI(token, message, workspace);
-    if (session.isDemo && res.workspace) {
-      setWorkspace(res.workspace);
+    if (session.isDemo) {
+      setWorkspace({
+        ...workspace,
+        agentMessages: [...workspace.agentMessages, res.userEntry, res.assistantEntry],
+      });
       return;
     }
     await saveChatTurnToFirestore(session.userId, res.userEntry, res.assistantEntry);
@@ -546,17 +777,22 @@ function CareerOSApp() {
     <>
       {showLanding ? (
         <LandingPage
-          onGetStarted={() => {
-            setAuthModalMode('register');
-            setAuthModalOpen(true);
-          }}
+          onGetStarted={handleGetStarted}
           onExploreDemo={handleStartDemo}
+          onOpenAuth={() => {
+            if (firebaseUser && session && workspace) {
+              navigateTo('dashboard');
+            } else {
+              setAuthModalMode('register');
+              setAuthModalOpen(true);
+            }
+          }}
         />
       ) : (
         <WorkspaceShell
           activePage={activePage}
           workspace={workspace}
-          onNavigate={setActivePage}
+          onNavigate={navigateTo}
           onLogout={handleLogout}
           onResetDemo={handleResetDemo}
           onSwitchAccount={() => {
@@ -587,7 +823,7 @@ function CareerOSApp() {
               <StudentDashboard
                 workspace={workspace}
                 opportunities={opportunities}
-                onNavigate={setActivePage}
+                onNavigate={navigateTo}
                 onToggleWeeklyGoal={handleToggleWeeklyGoal}
                 onToggleRoadmapTask={handleToggleRoadmapTask}
               />
@@ -623,7 +859,7 @@ function CareerOSApp() {
                 currentSkills={workspace.profile.technicalSkills}
                 skillGap={workspace.skillGap}
                 onAnalyzeSkillGap={handleAnalyzeSkillGap}
-                onNavigate={setActivePage}
+                onNavigate={navigateTo}
               />
             )}
 

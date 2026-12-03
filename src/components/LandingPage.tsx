@@ -12,21 +12,39 @@ import {
 } from 'lucide-react';
 
 interface LandingPageProps {
-  onGetStarted: () => void;
+  onGetStarted: () => void | Promise<void>;
   onExploreDemo: (initialTab?: 'discovery' | 'dashboard') => Promise<void>;
+  onOpenAuth?: () => void;
 }
 
-export function LandingPage({ onGetStarted, onExploreDemo }: LandingPageProps) {
+export function LandingPage({ onGetStarted, onExploreDemo, onOpenAuth }: LandingPageProps) {
   const [heroImgError, setHeroImgError] = useState(false);
   const [featureImgError, setFeatureImgError] = useState(false);
   const [loadingDemo, setLoadingDemo] = useState(false);
+  const [loadingStart, setLoadingStart] = useState(false);
+  const [navError, setNavError] = useState<string | null>(null);
 
   async function handleDemoLaunch(tab: 'discovery' | 'dashboard') {
+    setNavError(null);
     setLoadingDemo(true);
     try {
       await onExploreDemo(tab);
+    } catch (err) {
+      setNavError(err instanceof Error ? err.message : 'Unable to open demo workspace.');
     } finally {
       setLoadingDemo(false);
+    }
+  }
+
+  async function handleGetStartedClick() {
+    setNavError(null);
+    setLoadingStart(true);
+    try {
+      await onGetStarted();
+    } catch (err) {
+      setNavError(err instanceof Error ? err.message : 'Unable to open student dashboard.');
+    } finally {
+      setLoadingStart(false);
     }
   }
 
@@ -73,14 +91,30 @@ export function LandingPage({ onGetStarted, onExploreDemo }: LandingPageProps) {
           <div className="flex items-center shrink-0">
             <button
               type="button"
-              onClick={onGetStarted}
-              className="px-4 py-2 rounded-lg bg-[#0B1426] text-white text-sm font-semibold hover:bg-blue-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              onClick={() => void handleGetStartedClick()}
+              disabled={loadingStart}
+              className="px-4 py-2 rounded-lg bg-[#0B1426] text-white text-sm font-semibold hover:bg-blue-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
             >
-              Get Started
+              {loadingStart ? 'Opening...' : 'Get Started'}
             </button>
           </div>
         </div>
       </header>
+
+      {navError && (
+        <div className="bg-red-50 border-b border-red-200 px-6 py-3">
+          <div className="max-w-7xl mx-auto flex items-center justify-between gap-4 text-xs font-medium text-red-700">
+            <span>{navError}</span>
+            <button
+              type="button"
+              onClick={() => setNavError(null)}
+              className="underline font-semibold cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
 
       <main id="top" className="flex-1">
         {/* Hero Section */}
@@ -105,10 +139,11 @@ export function LandingPage({ onGetStarted, onExploreDemo }: LandingPageProps) {
               <div className="flex flex-wrap items-center gap-4">
                 <button
                   type="button"
-                  onClick={onGetStarted}
-                  className="px-6 py-3 rounded-lg bg-gradient-to-r from-[#0B1426] via-blue-800 to-indigo-700 text-white text-sm font-semibold hover:opacity-95 transition-opacity inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
+                  onClick={() => void handleGetStartedClick()}
+                  disabled={loadingStart}
+                  className="px-6 py-3 rounded-lg bg-gradient-to-r from-[#0B1426] via-blue-800 to-indigo-700 text-white text-sm font-semibold hover:opacity-95 transition-opacity inline-flex items-center gap-2 whitespace-nowrap cursor-pointer disabled:opacity-60"
                 >
-                  <span>Get Started</span>
+                  <span>{loadingStart ? 'Opening Dashboard...' : 'Get Started'}</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
                 <button
@@ -373,7 +408,13 @@ export function LandingPage({ onGetStarted, onExploreDemo }: LandingPageProps) {
               <div className="flex flex-wrap items-center gap-4 shrink-0">
                 <button
                   type="button"
-                  onClick={onGetStarted}
+                  onClick={() => {
+                    if (onOpenAuth) {
+                      onOpenAuth();
+                    } else {
+                      void handleGetStartedClick();
+                    }
+                  }}
                   className="px-6 py-3 rounded-lg bg-white text-[#0B1426] text-sm font-semibold hover:bg-slate-100 transition-colors whitespace-nowrap cursor-pointer"
                 >
                   Create Student Account

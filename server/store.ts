@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { createDemoWorkspace, SAMPLE_OPPORTUNITIES } from '../src/data/demoData.ts';
 import type {
@@ -24,17 +25,34 @@ interface DatabaseSchema {
   opportunities: Opportunity[];
 }
 
-const DATA_DIR = path.resolve(process.cwd(), '.data');
+const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+const DATA_DIR = IS_SERVERLESS
+  ? path.join(os.tmpdir(), 'careeros-data')
+  : path.resolve(process.cwd(), '.data');
 const DB_FILE = path.join(DATA_DIR, 'careeros-db.json');
 
 const SESSION_SECRET =
   process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16
     ? process.env.SESSION_SECRET
-    : crypto.randomBytes(32).toString('hex');
+    : crypto
+        .createHash('sha256')
+        .update(
+          process.env.GEMINI_API_KEY ||
+            process.env.VERCEL_PROJECT_ID ||
+            'careeros-demo-session-fallback-key-v1'
+        )
+        .digest('hex');
 
-function ensureDbDir(): void {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+let memoryDbCache: DatabaseSchema | null = null;
+
+function ensureDbDir(): boolean {
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -48,42 +66,60 @@ function createInitialDb(): DatabaseSchema {
   };
 }
 
+function normalizeDb(parsed: Partial<DatabaseSchema>): DatabaseSchema {
+  const workspaces = parsed.workspaces ?? {};
+  if (!workspaces['demo-student']) {
+    workspaces['demo-student'] = createDemoWorkspace();
+  } else if (!Array.isArray(workspaces['demo-student'].applications)) {
+    workspaces['demo-student'].applications = createDemoWorkspace().applications;
+  }
+  return {
+    accounts: parsed.accounts ?? {},
+    workspaces,
+    opportunities:
+      Array.isArray(parsed.opportunities) && parsed.opportunities.length > 0
+        ? parsed.opportunities
+        : SAMPLE_OPPORTUNITIES,
+  };
+}
+
 function loadDb(): DatabaseSchema {
-  ensureDbDir();
-  if (!fs.existsSync(DB_FILE)) {
+  if (memoryDbCache) {
+    return normalizeDb(memoryDbCache);
+  }
+  const canUseDisk = ensureDbDir();
+  if (!canUseDisk || !fs.existsSync(DB_FILE)) {
     const initial = createInitialDb();
-    saveDb(initial);
+    memoryDbCache = initial;
+    if (canUseDisk) {
+      saveDb(initial);
+    }
     return initial;
   }
   try {
     const raw = fs.readFileSync(DB_FILE, 'utf8');
     const parsed = JSON.parse(raw) as Partial<DatabaseSchema>;
-    const workspaces = parsed.workspaces ?? {};
-    if (!workspaces['demo-student']) {
-      workspaces['demo-student'] = createDemoWorkspace();
-    } else if (!Array.isArray(workspaces['demo-student'].applications)) {
-      workspaces['demo-student'].applications = createDemoWorkspace().applications;
-    }
-    return {
-      accounts: parsed.accounts ?? {},
-      workspaces,
-      opportunities:
-        Array.isArray(parsed.opportunities) && parsed.opportunities.length > 0
-          ? parsed.opportunities
-          : SAMPLE_OPPORTUNITIES,
-    };
+    const normalized = normalizeDb(parsed);
+    memoryDbCache = normalized;
+    return normalized;
   } catch {
     const fallback = createInitialDb();
+    memoryDbCache = fallback;
     saveDb(fallback);
     return fallback;
   }
 }
 
 function saveDb(db: DatabaseSchema): void {
-  ensureDbDir();
-  const tmpFile = `${DB_FILE}.${process.pid}.tmp`;
-  fs.writeFileSync(tmpFile, JSON.stringify(db, null, 2), 'utf8');
-  fs.renameSync(tmpFile, DB_FILE);
+  memoryDbCache = db;
+  if (!ensureDbDir()) return;
+  try {
+    const tmpFile = `${DB_FILE}.${process.pid}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(db, null, 2), 'utf8');
+    fs.renameSync(tmpFile, DB_FILE);
+  } catch {
+    // Keep memoryDbCache intact even on read-only filesystems
+  }
 }
 
 function hashPassword(password: string, salt: string): string {

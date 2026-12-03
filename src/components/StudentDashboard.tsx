@@ -141,7 +141,11 @@ export function StudentDashboard({
 
       {/* 4 Key Metrics Strip */}
       <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="rounded-xl border border-slate-200 bg-white p-5">
+        <button
+          type="button"
+          onClick={() => onNavigate('skill-gap')}
+          className="text-left rounded-xl border border-slate-200 bg-white p-5 hover:border-blue-300 transition-colors cursor-pointer"
+        >
           <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-2">
             <span>Skills Completed</span>
             <TrendingUp className="w-4 h-4 text-blue-700" />
@@ -154,9 +158,13 @@ export function StudentDashboard({
               ? `${missingSkillsCount} priority gaps identified`
               : `${profile.technicalSkills.length} technical skills logged`}
           </p>
-        </div>
+        </button>
 
-        <div className="rounded-xl border border-slate-200 bg-white p-5">
+        <button
+          type="button"
+          onClick={() => onNavigate('roadmap')}
+          className="text-left rounded-xl border border-slate-200 bg-white p-5 hover:border-blue-300 transition-colors cursor-pointer"
+        >
           <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-2">
             <span>Roadmap Progress</span>
             <Map className="w-4 h-4 text-indigo-700" />
@@ -170,9 +178,13 @@ export function StudentDashboard({
               style={{ width: `${roadmapCompletionPct}%` }}
             />
           </div>
-        </div>
+        </button>
 
-        <div className="rounded-xl border border-slate-200 bg-white p-5">
+        <button
+          type="button"
+          onClick={() => onNavigate('learning')}
+          className="text-left rounded-xl border border-slate-200 bg-white p-5 hover:border-blue-300 transition-colors cursor-pointer"
+        >
           <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-2">
             <span>Weekly Study Capacity</span>
             <Compass className="w-4 h-4 text-blue-700" />
@@ -183,9 +195,13 @@ export function StudentDashboard({
           <p className="text-xs text-slate-500 mt-1 tabular-nums">
             {weeklyGoals.filter((g) => g.completed).length}/{weeklyGoals.length} weekly goals done
           </p>
-        </div>
+        </button>
 
-        <div className="rounded-xl border border-slate-200 bg-white p-5">
+        <button
+          type="button"
+          onClick={() => onNavigate('projects')}
+          className="text-left rounded-xl border border-slate-200 bg-white p-5 hover:border-blue-300 transition-colors cursor-pointer"
+        >
           <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-2">
             <span>Portfolio Projects</span>
             <FolderGit2 className="w-4 h-4 text-indigo-700" />
@@ -196,7 +212,7 @@ export function StudentDashboard({
           <p className="text-xs text-slate-500 mt-1">
             {projects.length > 0 ? 'Guided builds ready' : 'Generate tailored projects'}
           </p>
-        </div>
+        </button>
       </section>
 
       {/* Main 2-column Grid: Roadmap + Weekly Goals */}
@@ -421,24 +437,47 @@ export function StudentDashboard({
               Manage & Add
             </button>
           </div>
-          <div className="divide-y divide-slate-100">
-            {upcomingOpportunities.map((opp) => (
-              <div key={opp.id} className="py-3.5 flex items-start justify-between gap-4">
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold text-slate-900 truncate">{opp.title}</p>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    {opp.category} · {opp.organizer} ·{' '}
-                    <span className={opp.isSample ? 'text-amber-700 font-medium' : 'text-emerald-700 font-medium'}>
-                      {opp.isSample ? 'Sample Data' : 'Verified Entry'}
+          {upcomingOpportunities.length > 0 ? (
+            <div className="divide-y divide-slate-100">
+              {upcomingOpportunities.map((opp) => {
+                const appStatus = workspace.applications.find(
+                  (a) => a.opportunityId === opp.id
+                )?.status;
+                return (
+                  <div key={opp.id} className="py-3.5 flex items-start justify-between gap-4">
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-slate-900 truncate">{opp.title}</p>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        {opp.category} · {opp.organizer} ·{' '}
+                        <span
+                          className={
+                            opp.isSample ? 'text-amber-700 font-medium' : 'text-emerald-700 font-medium'
+                          }
+                        >
+                          {opp.isSample ? 'Sample Data' : 'Verified Entry'}
+                        </span>
+                        {appStatus ? ` · ${appStatus}` : ''}
+                      </p>
+                    </div>
+                    <span className="font-mono text-xs text-slate-600 shrink-0 tabular-nums">
+                      {opp.deadline}
                     </span>
-                  </p>
-                </div>
-                <span className="font-mono text-xs text-slate-600 shrink-0 tabular-nums">
-                  {opp.deadline}
-                </span>
-              </div>
-            ))}
-          </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="py-8 text-center border border-dashed border-slate-200 rounded-lg">
+              <p className="text-xs text-slate-500 mb-3">No opportunities tracked yet.</p>
+              <button
+                type="button"
+                onClick={() => onNavigate('opportunities')}
+                className="px-4 py-2 rounded-lg bg-[#0B1426] text-white text-xs font-semibold cursor-pointer"
+              >
+                Explore & Add Opportunities
+              </button>
+            </div>
+          )}
         </section>
       </div>
     </div>
